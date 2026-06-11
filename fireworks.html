@@ -1,0 +1,613 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1, viewport-fit=cover"
+    />
+    <title>烟花</title>
+    <style>
+      html,
+      body {
+        margin: 0;
+        padding: 0;
+        height: 100%;
+        overflow: hidden;
+        background: radial-gradient(
+          1400px 900px at 50% 75%,
+          #0b1022 0%,
+          #050711 45%,
+          #02030a 100%
+        );
+      }
+
+      canvas {
+        display: block;
+        width: 100vw;
+        height: 100vh;
+      }
+
+      .vignette {
+        position: fixed;
+        inset: 0;
+        pointer-events: none;
+        background: radial-gradient(
+          900px 700px at 50% 55%,
+          rgba(0, 0, 0, 0) 0%,
+          rgba(0, 0, 0, 0.2) 55%,
+          rgba(0, 0, 0, 0.65) 100%
+        );
+        mix-blend-mode: multiply;
+      }
+
+      #blessing-layer {
+        position: fixed;
+        inset: 0;
+        pointer-events: none;
+        overflow: hidden;
+      }
+
+      .blessing {
+        position: absolute;
+        left: var(--x);
+        top: var(--y);
+        transform: translate(-50%, -50%);
+        opacity: 0;
+        white-space: nowrap;
+        font-family:
+          "PingFang SC",
+          "Microsoft YaHei",
+          "Noto Sans SC",
+          system-ui,
+          -apple-system,
+          Segoe UI,
+          sans-serif;
+        font-weight: 650;
+        letter-spacing: 0.04em;
+        color: hsla(var(--h), 96%, 78%, 0.95);
+        text-shadow:
+          0 0 12px rgba(255, 255, 255, 0.24),
+          0 0 26px hsla(var(--h), 96%, 70%, 0.25),
+          0 0 46px hsla(var(--h), 96%, 65%, 0.18);
+        filter: drop-shadow(0 10px 22px rgba(0, 0, 0, 0.55));
+        animation: blessing-pop 2.9s cubic-bezier(0.2, 0.9, 0.2, 1) forwards;
+      }
+
+      @keyframes blessing-pop {
+        0% {
+          opacity: 0;
+          transform: translate(-50%, -42%) scale(0.86);
+        }
+        14% {
+          opacity: 1;
+          transform: translate(-50%, -58%) scale(1);
+        }
+        100% {
+          opacity: 0;
+          transform: translate(calc(-50% + var(--dx)), -94%) scale(1.04);
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="c"></canvas>
+    <div id="blessing-layer" aria-hidden="true"></div>
+    <div class="vignette"></div>
+    <script>
+      (() => {
+        const canvas = document.getElementById("c");
+        const blessingLayer = document.getElementById("blessing-layer");
+        const ctx = canvas.getContext("2d", {
+          alpha: false,
+          desynchronized: true,
+        });
+
+        const prefersReducedMotion =
+          window.matchMedia &&
+          window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+        let dpr = Math.min(2, window.devicePixelRatio || 1);
+        let w = 0;
+        let h = 0;
+
+        const rand = (a, b) => a + Math.random() * (b - a);
+        const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+        const lerp = (a, b, t) => a + (b - a) * t;
+
+        function resize() {
+          dpr = Math.min(2, window.devicePixelRatio || 1);
+          w = Math.floor(window.innerWidth * dpr);
+          h = Math.floor(window.innerHeight * dpr);
+          canvas.width = w;
+          canvas.height = h;
+          ctx.setTransform(1, 0, 0, 1, 0, 0);
+        }
+        window.addEventListener("resize", resize, { passive: true });
+        resize();
+
+        const MAX_ROCKETS = prefersReducedMotion ? 4 : 10;
+        const MAX_PARTICLES = prefersReducedMotion ? 900 : 5200;
+        const rockets = [];
+        const particles = [];
+
+        const BLESS_INTERVAL_MS = 3000;
+        let lastBlessAt = -1e9;
+        const blessingQueue = [];
+        let blessingFetching = 0;
+        const localBlessings = [
+          "愿你抬头见喜，低头见福",
+          "愿你所愿皆所得",
+          "愿你岁岁常欢愉",
+          "愿你一生平安顺遂",
+          "愿你好运连连",
+          "愿你万事胜意",
+          "愿你一路繁花相送",
+          "愿你前程似锦",
+          "愿你心想事成",
+          "愿你每天都有好心情",
+          "愿你被温柔以待",
+          "愿你笑口常开",
+          "愿你所行皆坦途",
+          "愿你遇见皆美好",
+          "愿你不负热爱，不负自己",
+          "愿你星河入梦，灯火可亲",
+          "愿你平安喜乐，诸事顺遂",
+          "愿你眼里有光，心中有爱",
+          "愿你步步生花",
+          "愿你所求皆如愿",
+          "愿你未来可期",
+          "愿你顺风顺水",
+          "愿你烦恼清零",
+          "愿你岁月无忧",
+          "愿你梦想都发光",
+          "愿你好运正在路上",
+          "愿你被世界温柔拥抱",
+          "愿你健康快乐",
+          "愿你喜乐常在",
+          "愿你福气满满",
+        ];
+
+        const sky = {
+          baseR: 6,
+          baseG: 8,
+          baseB: 18,
+          fade: prefersReducedMotion ? 0.16 : 0.12,
+        };
+
+        function sanitizeBlessing(text) {
+          const t = String(text || "")
+            .replace(/\s+/g, " ")
+            .trim();
+          if (!t) return "";
+          if (t.length <= 22) return t;
+          return t.slice(0, 22) + "…";
+        }
+
+        async function fetchBlessingText() {
+          const controller = new AbortController();
+          const timer = setTimeout(() => controller.abort(), 1400);
+          try {
+            const r = await fetch(
+              "https://v1.hitokoto.cn/?encode=json&min_length=6&max_length=22",
+              {
+                method: "GET",
+                mode: "cors",
+                cache: "no-store",
+                signal: controller.signal,
+              },
+            );
+            if (!r.ok) return "";
+            const data = await r.json();
+            return sanitizeBlessing(data && (data.hitokoto || data.text || ""));
+          } catch {
+            return "";
+          } finally {
+            clearTimeout(timer);
+          }
+        }
+
+        function refillBlessings() {
+          if (prefersReducedMotion) return;
+          while (blessingQueue.length < 3 && blessingFetching < 2) {
+            blessingFetching++;
+            fetchBlessingText()
+              .then((t) => {
+                if (t) blessingQueue.push(t);
+              })
+              .finally(() => {
+                blessingFetching--;
+              });
+          }
+        }
+
+        function pickBlessing() {
+          if (blessingQueue.length && Math.random() < 0.72)
+            return blessingQueue.shift();
+          return localBlessings[(Math.random() * localBlessings.length) | 0];
+        }
+
+        function showBlessing(x, y, hue, z) {
+          if (!blessingLayer) return;
+          const text = pickBlessing();
+          refillBlessings();
+
+          const px = x / dpr;
+          const py = y / dpr;
+          const pad = 18;
+          const clampedX = clamp(px, pad, window.innerWidth - pad);
+          const clampedY = clamp(py, pad, window.innerHeight - pad);
+
+          const el = document.createElement("div");
+          el.className = "blessing";
+          el.textContent = text;
+
+          const s = clamp(1.12 - z * 0.6, 0.72, 1.22);
+          const fontSize = clamp(14 + 14 * s, 14, 30);
+          const dx = `${Math.round(rand(-22, 22))}px`;
+          el.style.setProperty("--x", `${clampedX}px`);
+          el.style.setProperty("--y", `${clampedY}px`);
+          el.style.setProperty("--dx", dx);
+          el.style.setProperty("--h", `${Math.round(hue % 360)}`);
+          el.style.fontSize = `${fontSize}px`;
+
+          blessingLayer.appendChild(el);
+          el.addEventListener(
+            "animationend",
+            () => {
+              el.remove();
+            },
+            { once: true },
+          );
+        }
+
+        function drawSkyFade() {
+          ctx.globalCompositeOperation = "source-over";
+          ctx.fillStyle = `rgba(${sky.baseR},${sky.baseG},${sky.baseB},${sky.fade})`;
+          ctx.fillRect(0, 0, w, h);
+        }
+
+        function projectScale(z) {
+          const t = clamp(z, 0, 1);
+          return lerp(1.25, 0.45, t);
+        }
+
+        function spawnRocket() {
+          if (rockets.length >= MAX_ROCKETS) return;
+          const z = Math.random();
+          const s = projectScale(z);
+
+          const startX = rand(w * 0.1, w * 0.9);
+          const startY = h + rand(40 * dpr, 140 * dpr) * s;
+
+          const goTop = Math.random() < 0.18;
+          const apexY = goTop
+            ? rand(h * 0.03, h * 0.14)
+            : rand(h * 0.14, h * 0.46);
+          const sideDrift = rand(-0.18, 0.18) * s;
+
+          const speed = rand(720, 1050) * dpr * s;
+          const vx = rand(-80, 80) * dpr * s + sideDrift * 220 * dpr;
+          const vy = -speed;
+
+          const hue = Math.random() * 360;
+          rockets.push({
+            x: startX,
+            y: startY,
+            vx,
+            vy,
+            ax: rand(-12, 12) * dpr * s,
+            ay: rand(380, 520) * dpr * s,
+            z,
+            s,
+            hue,
+            apexY,
+            fuse: rand(0.85, 1.25),
+            t: 0,
+            lastX: startX,
+            lastY: startY,
+          });
+        }
+
+        function explode(x, y, baseHue, z, intensity = 1) {
+          const now = performance.now();
+          if (!prefersReducedMotion && now - lastBlessAt >= BLESS_INTERVAL_MS) {
+            lastBlessAt = now;
+            showBlessing(x, y, baseHue, z);
+          }
+
+          const s = projectScale(z);
+          const count = Math.floor(
+            rand(70, 140) * intensity * lerp(0.75, 1.25, 1 - z),
+          );
+          const ringy = Math.random() < 0.45;
+          const petals = ringy ? Math.floor(rand(7, 14)) : 0;
+          const petalSpread = ringy ? rand(0.6, 1.05) : 1;
+
+          const coreBoost = Math.random() < 0.35 ? rand(1.15, 1.6) : 1;
+
+          for (let i = 0; i < count && particles.length < MAX_PARTICLES; i++) {
+            let angle = Math.random() * Math.PI * 2;
+            let speed = rand(180, 680) * dpr * s * intensity * coreBoost;
+
+            if (ringy) {
+              const k = i % petals;
+              const center = (k / petals) * Math.PI * 2;
+              angle = center + rand(-0.18, 0.18);
+              speed *= petalSpread * rand(0.9, 1.15);
+            }
+
+            const hue =
+              (baseHue +
+                rand(-18, 18) +
+                (Math.random() < 0.2 ? rand(120, 220) : 0)) %
+              360;
+            const sat = rand(70, 100);
+            const light = rand(55, 78);
+
+            particles.push({
+              kind: "spark",
+              x,
+              y,
+              vx: Math.cos(angle) * speed,
+              vy: Math.sin(angle) * speed,
+              ax: 0,
+              ay: rand(260, 520) * dpr * s,
+              drag: rand(0.975, 0.992),
+              life: rand(0.9, 1.5) * intensity,
+              age: 0,
+              size: rand(1.2, 2.3) * dpr * s * lerp(1.15, 0.85, z),
+              hue,
+              sat,
+              light,
+              alpha: rand(0.75, 1),
+              twinkle: Math.random() < 0.55,
+              tw: rand(16, 40),
+              trail: Math.random() < 0.55,
+            });
+          }
+
+          const crackle = Math.random();
+          if (crackle < 0.72) {
+            const crackleCount = Math.floor(rand(18, 42) * intensity);
+            for (
+              let i = 0;
+              i < crackleCount && particles.length < MAX_PARTICLES;
+              i++
+            ) {
+              particles.push({
+                kind: "crackle",
+                x: x + rand(-6, 6) * dpr * s,
+                y: y + rand(-6, 6) * dpr * s,
+                vx: rand(-85, 85) * dpr * s,
+                vy: rand(-85, 85) * dpr * s,
+                ax: 0,
+                ay: rand(360, 620) * dpr * s,
+                drag: rand(0.94, 0.975),
+                life: rand(0.45, 0.85),
+                age: 0,
+                size: rand(0.9, 1.6) * dpr * s,
+                hue: (baseHue + rand(-12, 12)) % 360,
+                sat: rand(70, 100),
+                light: rand(65, 92),
+                alpha: rand(0.8, 1),
+                pop: rand(0.05, 0.26),
+                popped: 0,
+              });
+            }
+          }
+        }
+
+        function stepRockets(dt) {
+          for (let i = rockets.length - 1; i >= 0; i--) {
+            const r = rockets[i];
+            r.t += dt;
+
+            r.lastX = r.x;
+            r.lastY = r.y;
+
+            r.vx += r.ax * dt;
+            r.vy += r.ay * dt;
+            r.x += r.vx * dt;
+            r.y += r.vy * dt;
+
+            const reachedApex = r.y <= r.apexY;
+            const fuseOut = r.t >= r.fuse && r.vy > -120 * dpr * r.s;
+            const offscreen =
+              r.y < -80 * dpr || r.x < -200 * dpr || r.x > w + 200 * dpr;
+
+            if (reachedApex || fuseOut) {
+              explode(r.x, r.y, r.hue, r.z, rand(0.9, 1.35));
+              rockets.splice(i, 1);
+              continue;
+            }
+
+            if (offscreen) {
+              rockets.splice(i, 1);
+            }
+          }
+        }
+
+        function stepParticles(dt) {
+          for (let i = particles.length - 1; i >= 0; i--) {
+            const p = particles[i];
+            p.age += dt;
+            if (p.age >= p.life) {
+              particles.splice(i, 1);
+              continue;
+            }
+
+            if (p.kind === "crackle") {
+              p.popped += dt;
+              if (p.popped >= p.pop) {
+                p.popped = 0;
+                if (particles.length < MAX_PARTICLES) {
+                  const z = 0.15 + Math.random() * 0.7;
+                  const s = projectScale(z);
+                  const hue = p.hue;
+                  const burst = Math.floor(rand(2, 6));
+                  for (
+                    let k = 0;
+                    k < burst && particles.length < MAX_PARTICLES;
+                    k++
+                  ) {
+                    const a = Math.random() * Math.PI * 2;
+                    const sp = rand(120, 360) * dpr * s;
+                    particles.push({
+                      kind: "spark",
+                      x: p.x,
+                      y: p.y,
+                      vx: Math.cos(a) * sp,
+                      vy: Math.sin(a) * sp,
+                      ax: 0,
+                      ay: rand(320, 580) * dpr * s,
+                      drag: rand(0.965, 0.985),
+                      life: rand(0.35, 0.7),
+                      age: 0,
+                      size: rand(0.9, 1.4) * dpr * s,
+                      hue: (hue + rand(-10, 10)) % 360,
+                      sat: rand(80, 100),
+                      light: rand(70, 92),
+                      alpha: rand(0.65, 0.95),
+                      twinkle: true,
+                      tw: rand(22, 48),
+                      trail: false,
+                    });
+                  }
+                }
+              }
+            }
+
+            p.vx *= Math.pow(p.drag, dt * 60);
+            p.vy *= Math.pow(p.drag, dt * 60);
+            p.vx += (p.ax || 0) * dt;
+            p.vy += (p.ay || 0) * dt;
+            p.x += p.vx * dt;
+            p.y += p.vy * dt;
+
+            if (p.y > h + 120 * dpr) {
+              particles.splice(i, 1);
+              continue;
+            }
+          }
+        }
+
+        function renderRockets() {
+          ctx.globalCompositeOperation = "lighter";
+          for (const r of rockets) {
+            const tail = 10 * dpr * r.s;
+            const dx = r.x - r.lastX;
+            const dy = r.y - r.lastY;
+            const len = Math.max(1, Math.hypot(dx, dy));
+            const nx = dx / len;
+            const ny = dy / len;
+            const x2 = r.x - nx * tail;
+            const y2 = r.y - ny * tail;
+
+            const grad = ctx.createLinearGradient(r.x, r.y, x2, y2);
+            grad.addColorStop(0, `hsla(${r.hue}, 100%, 72%, 0.95)`);
+            grad.addColorStop(1, `hsla(${(r.hue + 25) % 360}, 100%, 55%, 0)`);
+            ctx.strokeStyle = grad;
+            ctx.lineWidth = 2.1 * dpr * r.s;
+            ctx.beginPath();
+            ctx.moveTo(r.x, r.y);
+            ctx.lineTo(x2, y2);
+            ctx.stroke();
+
+            if (
+              !prefersReducedMotion &&
+              Math.random() < 0.55 &&
+              particles.length < MAX_PARTICLES
+            ) {
+              particles.push({
+                kind: "spark",
+                x: x2 + rand(-2, 2) * dpr,
+                y: y2 + rand(-2, 2) * dpr,
+                vx: rand(-20, 20) * dpr * r.s,
+                vy: rand(60, 160) * dpr * r.s,
+                ax: 0,
+                ay: rand(520, 760) * dpr * r.s,
+                drag: rand(0.93, 0.97),
+                life: rand(0.25, 0.45),
+                age: 0,
+                size: rand(0.7, 1.3) * dpr * r.s,
+                hue: (r.hue + rand(-10, 10)) % 360,
+                sat: 100,
+                light: rand(60, 75),
+                alpha: rand(0.4, 0.8),
+                twinkle: true,
+                tw: rand(22, 48),
+                trail: false,
+              });
+            }
+          }
+        }
+
+        function renderParticles() {
+          ctx.globalCompositeOperation = "lighter";
+          for (const p of particles) {
+            const t = p.age / p.life;
+            const fade = 1 - Math.pow(t, 1.5);
+            const flicker = p.twinkle
+              ? 0.75 + 0.25 * Math.sin(p.age * p.tw + p.x * 0.01)
+              : 1;
+            const a = clamp(p.alpha * fade * flicker, 0, 1);
+            const size = Math.max(0.5, p.size * (0.85 + 0.25 * (1 - t)));
+
+            if (p.trail) {
+              const tx = p.x - p.vx * 0.012;
+              const ty = p.y - p.vy * 0.012;
+              ctx.strokeStyle = `hsla(${p.hue}, ${p.sat}%, ${p.light}%, ${a * 0.9})`;
+              ctx.lineWidth = size;
+              ctx.beginPath();
+              ctx.moveTo(p.x, p.y);
+              ctx.lineTo(tx, ty);
+              ctx.stroke();
+            } else {
+              ctx.fillStyle = `hsla(${p.hue}, ${p.sat}%, ${p.light}%, ${a})`;
+              ctx.beginPath();
+              ctx.arc(p.x, p.y, size, 0, Math.PI * 2);
+              ctx.fill();
+            }
+          }
+        }
+
+        let last = performance.now();
+        let spawnAcc = 0;
+
+        function frame(now) {
+          const rawDt = (now - last) / 1000;
+          last = now;
+          const dt = clamp(rawDt, 0, 0.033);
+
+          drawSkyFade();
+
+          if (!prefersReducedMotion) {
+            spawnAcc += dt;
+            const rate = 0.18;
+            while (spawnAcc >= rate) {
+              spawnAcc -= rate;
+              spawnRocket();
+              if (Math.random() < 0.35) spawnRocket();
+            }
+          } else {
+            if (Math.random() < 0.06) spawnRocket();
+          }
+
+          stepRockets(dt);
+          stepParticles(dt);
+
+          renderRockets();
+          renderParticles();
+
+          requestAnimationFrame(frame);
+        }
+
+        ctx.fillStyle = `rgb(${sky.baseR},${sky.baseG},${sky.baseB})`;
+        ctx.fillRect(0, 0, w, h);
+        refillBlessings();
+        requestAnimationFrame(frame);
+      })();
+    </script>
+  </body>
+</html>
